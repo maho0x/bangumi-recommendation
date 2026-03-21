@@ -81,7 +81,8 @@ class Database:
 
 # Global Vector Engine and in-process LRU cache
 vector_engine: Optional[VectorEngine] = None
-_lru_cache: Optional[TTLCache] = None
+_lru_cache: Optional[TTLCache] = None          # recommendation cache (CACHE_TTL)
+_trending_cache: Optional[TTLCache] = None     # trending cache (600s)
 
 # Background task handle — module-level so lifespan shutdown can cancel it reliably.
 _bg_task: Optional[asyncio.Task] = None
@@ -279,11 +280,13 @@ async def lifespan(app: FastAPI):
         # It will be loaded lazily when /internal/vectorize is called.
         logger.info("✓ Vector engine initialized (lazy loading)")
         
-        # Initialize in-process LRU cache
+        # Initialize in-process LRU caches
         if settings.ENABLE_CACHE:
-            global _lru_cache
+            global _lru_cache, _trending_cache
             _lru_cache = TTLCache(maxsize=settings.CACHE_MAX_SIZE, ttl=settings.CACHE_TTL)
+            _trending_cache = TTLCache(maxsize=256, ttl=600)
             logger.info(f"✓ LRU cache initialized (maxsize={settings.CACHE_MAX_SIZE}, ttl={settings.CACHE_TTL}s)")
+            logger.info("✓ Trending cache initialized (maxsize=256, ttl=600s)")
         
         # Start background task if enabled
         if settings.ENABLE_BACKGROUND_UPDATE:
@@ -535,6 +538,7 @@ async def get_recommendations(
             cached = _lru_cache.get(cache_key)
             if cached is not None:
                 logger.info(f"🎯 Cache hit for topic {topic_id}")
+                response.headers["Cache-Control"] = f"public, max-age={settings.CACHE_TTL}"
                 return RecommendationResponse(
                     topic_id=topic_id,
                     recommendations=cached,
@@ -572,8 +576,7 @@ async def get_recommendations(
             f"{len(recommendations)} results in {execution_time_ms:.2f}ms"
         )
         
-        # Cache for 1 hour (3600 seconds)
-        response.headers["Cache-Control"] = "public, max-age=3600"
+        response.headers["Cache-Control"] = f"public, max-age={settings.CACHE_TTL}"
         
         return RecommendationResponse(
             topic_id=topic_id,
@@ -746,9 +749,10 @@ async def get_trending_topics(
     try:
         # Check cache first
         cache_key = f"hot_topics:{group or 'global'}:{query_limit}:{offset}"
-        if _lru_cache is not None:
-            cached = _lru_cache.get(cache_key)
+        if _trending_cache is not None:
+            cached = _trending_cache.get(cache_key)
             if cached is not None:
+                response.headers["Cache-Control"] = "public, max-age=600"
                 return TrendingResponse(
                     trends=cached,
                     execution_time_ms=(time.time() - start_time) * 1000
@@ -764,9 +768,8 @@ async def get_trending_topics(
             execution_time_ms=execution_time_ms
         )
         
-        # Save to cache (trending uses its own shorter TTL via a separate cache instance)
-        if _lru_cache is not None and trends:
-            _lru_cache[cache_key] = trends
+        if _trending_cache is not None and trends:
+            _trending_cache[cache_key] = trends
                 
         # Cache header for client
         response.headers["Cache-Control"] = "public, max-age=600"

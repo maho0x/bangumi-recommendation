@@ -8,10 +8,12 @@ from config import RecommendationSettings
 
 
 def test_settings_default_values():
-    """Test that default values are set correctly"""
-    # This will fail without DB_PASSWORD, which is expected
-    with pytest.raises(ValidationError):
-        settings = RecommendationSettings()
+    """Test that default values are set correctly when explicitly provided"""
+    settings = RecommendationSettings(DB_PASSWORD="test")
+    assert settings.TOP_K == 5
+    assert settings.BATCH_SIZE == 32
+    assert settings.CACHE_TTL == 3600
+    assert settings.VECTOR_DIM == 4096
 
 
 def test_settings_with_password():
