@@ -1,252 +1,128 @@
-# Bangumi Vector Recommendation System
+# Bangumi 话题推荐系统
 
-基于向量嵌入的Bangumi话题推荐系统，使用PostgreSQL + pgvector实现高性能语义相似度搜索。
+基于向量语义相似度的 Bangumi 话题推荐，使用 PostgreSQL + pgvector 实现 HNSW 近似最近邻搜索。嵌入向量由外部兼容 OpenAI 格式的 API 生成（如 SiliconFlow、OpenRouter），无需本地 GPU。
 
-## 特性
+## 架构
 
-- 🚀 **高性能**: 使用pgvector的HNSW索引，推荐响应时间 < 500ms
-- 🧠 **语义理解**: 基于sentence-transformers的中文语义模型
-- 🔒 **数据隔离**: 独立的向量表，不影响现有数据
-- 📊 **易于维护**: 统一在PostgreSQL中管理，无需外部向量数据库
-- 🔄 **增量更新**: 支持定时增量更新新话题
+```
+Browser Userscript
+    └── GET /recommend/topics/{id}
+            └── recommendation_server.py (FastAPI)
+                    ├── VectorEngine.search_similar()
+                    │       └── PostgreSQL + pgvector
+                    │           ├── Phase 1: ANN via binary_quantize + bit hamming
+                    │           └── Phase 2: exact cosine rerank
+                    └── (optional) Reranker API
+```
 
-## 系统要求
+**数据库表**（附加在现有库上，不影响原有数据）：
 
-- Python 3.9+
-- PostgreSQL 12+ with pgvector extension
-- 至少2GB内存（用于加载模型）
+| 表 | 权限 | 用途 |
+|---|---|---|
+| `topics` | 只读 | 话题标题与内容 |
+| `users` / `groups` / `replies` | 只读 | 作者、小组、回复数 |
+| `topic_vectors` | 读写 | 嵌入向量（4096 维）与文本哈希 |
+
+**HNSW 索引**：4096 维超出 pgvector halfvec 上限（4000），使用二进制量化近似：
+
+```sql
+CREATE INDEX USING hnsw ((binary_quantize(embedding)::bit(4096)) bit_hamming_ops)
+WITH (m = 24, ef_construction = 200)
+```
 
 ## 安装
 
-### 1. 安装pgvector扩展
+### 前置条件
 
-**Ubuntu/Debian:**
-```bash
-sudo apt install postgresql-15-pgvector
-```
+- Python 3.9+（共享 venv 位于 `/mnt1/docker/bangumi_search/venv/`）
+- PostgreSQL 12+ 安装 pgvector 扩展
+- 外部嵌入 API 账号（SiliconFlow 或兼容服务）
 
-**从源码编译:**
-```bash
-git clone https://github.com/pgvector/pgvector.git
-cd pgvector
-make
-sudo make install
-```
+### 配置
 
-### 2. 初始化数据库
-
-```bash
-psql -d bangumi_search -f init_db.sql
-```
-
-### 3. 安装Python依赖
-
-```bash
-cd bangumi_recommendation
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-### 4. 配置环境变量
+复制并编辑环境变量文件：
 
 ```bash
 cp .env.example .env
-# 编辑.env文件，填入数据库密码等配置
 ```
 
-## 使用
+必填项：
 
-### 启动API服务
+```env
+DB_PASSWORD=your_db_password
+
+EMBEDDING_API_URL=https://api.siliconflow.cn/v1/embeddings
+EMBEDDING_API_KEY=sk-...
+EMBEDDING_MODEL=Qwen/Qwen3-Embedding-8B
+```
+
+可选项（回源、Reranker、缓存等详见 `config.py`）。
+
+## 启动
+
+**开发模式**：
 
 ```bash
 python recommendation_server.py
 ```
 
-服务将在 http://localhost:12791 启动
+**生产模式（PM2）**：
 
-API文档: http://localhost:12791/docs
+```bash
+pm2 start ecosystem.config.js
+pm2 logs bangumi-recommendation
+```
 
-### 初始化向量数据
+服务默认监听 `http://localhost:12791`，API 文档见 `/docs`。
 
-首次运行需要为所有话题生成向量（可能需要较长时间）：
+## 向量化
+
+**增量更新**（只处理缺少向量的话题，适合日常/cron）：
 
 ```bash
 python update_vectors.py
+python update_vectors.py --status        # 查看进度
+python update_vectors.py --limit 100     # 测试
 ```
 
-查看进度：
-```bash
-python update_vectors.py --status
-```
-
-限制处理数量（测试用）：
-```bash
-python update_vectors.py --limit 1000
-```
-
-### 增量更新
-
-设置定时任务每小时更新一次：
+**全量重建**（切换模型后使用，零宕机影子表策略）：
 
 ```bash
-crontab -e
-# 添加以下行：
-0 * * * * /path/to/venv/bin/python /path/to/update_vectors.py >> /var/log/vector_update.log 2>&1
+python rebuild_vectors.py --dry-run      # 估算 token 用量
+python rebuild_vectors.py                # 重新编码所有话题
+python rebuild_vectors.py --no-force     # 只补全缺失向量
 ```
 
-## API使用示例
+> 切换模型时，修改 `.env` 中的 `MODEL_TAG` 即可自动使所有缓存向量失效。
 
-### 获取推荐
+## API 端点
 
-```bash
-curl http://localhost:12791/recommend/topics/123456
-```
-
-响应：
-```json
-{
-  "topic_id": 123456,
-  "recommendations": [
-    {
-      "id": 123457,
-      "title": "相关话题标题",
-      "similarity": 0.92,
-      "url": "https://bgm.tv/group/topic/123457",
-      "group_slug": "anime",
-      "created_at": "2024-01-01T00:00:00"
-    }
-  ],
-  "execution_time_ms": 45.2
-}
-```
-
-### 健康检查
-
-```bash
-curl http://localhost:12791/health
-```
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/recommend/topics/{topic_id}` | 返回相似话题；若尚未向量化返回 202 + `pending: true` |
+| `GET` | `/recommend/trending` | 热门话题（参与人数 × ln(回复数) × 时间衰减） |
+| `GET` | `/search/topics?q=...` | 自由文本语义搜索 |
+| `POST` | `/internal/vectorize?topic_id=N` | 手动触发向量化（需 `INTERNAL_API_TOKEN`） |
+| `GET` | `/health` | 服务健康状态 + 已向量化话题数 |
 
 ## 用户脚本
 
-将 `recommendation.user.js` 安装到浏览器扩展（如Tampermonkey），即可在Bangumi话题页面看到推荐板块。
+将 `recommendation.user.js` 安装到 Tampermonkey，在 Bangumi 话题页自动展示推荐板块。
 
-## 性能优化
-
-### 调整HNSW索引参数
-
-```sql
--- 提高召回率（更慢但更准确）
-SET hnsw.ef_search = 200;
-
--- 重建索引（数据量大时）
-DROP INDEX topic_vectors_embedding_idx;
-CREATE INDEX topic_vectors_embedding_idx 
-ON topic_vectors 
-USING hnsw (embedding vector_cosine_ops)
-WITH (m = 32, ef_construction = 128);
-```
-
-### 数据库维护
-
-```sql
--- 定期清理和分析
-VACUUM ANALYZE topic_vectors;
-```
-
-## 监控
-
-### 查看向量化进度
-
-```sql
-SELECT * FROM vectorization_stats;
-```
-
-### 查看未向量化的话题
-
-```sql
-SELECT * FROM topics_without_vectors LIMIT 10;
-```
-
-### 测试相似度搜索
-
-```sql
-SELECT 
-    t.id,
-    t.title,
-    1 - (tv1.embedding <=> tv2.embedding) as similarity
-FROM topic_vectors tv1, topic_vectors tv2
-JOIN topics t ON tv2.topic_id = t.id
-WHERE tv1.topic_id = 123456 AND tv2.topic_id != 123456
-ORDER BY tv1.embedding <=> tv2.embedding
-LIMIT 5;
-```
-
-## 故障排查
-
-### pgvector扩展未安装
-
-```
-ERROR: extension "vector" is not available
-```
-
-解决：安装pgvector扩展（见上文安装步骤）
-
-### 模型下载失败
-
-```
-ERROR: Failed to load embedding model
-```
-
-解决：
-1. 检查网络连接
-2. 手动下载模型到 `./models` 目录
-3. 或使用国内镜像：`export HF_ENDPOINT=https://hf-mirror.com`
-
-### 内存不足
-
-```
-ERROR: Out of memory
-```
-
-解决：
-1. 减小 `BATCH_SIZE` 配置
-2. 增加系统内存
-3. 分批处理话题
-
-## 架构说明
-
-```
-PostgreSQL Database
-├── topics (现有表，只读)
-├── users (现有表，只读)
-├── groups (现有表，只读)
-└── topic_vectors (新表，可写)
-    ├── topic_id (主键)
-    ├── embedding vector(384)
-    ├── text_hash (内容哈希)
-    └── HNSW索引
-```
-
-## 开发
-
-### 运行测试
+## 测试
 
 ```bash
 pytest tests/
 ```
 
-### 代码检查
+## 关键配置参数
 
-```bash
-flake8 *.py
-mypy *.py
-```
-
-## 许可证
-
-MIT License
-
-## 贡献
-
-欢迎提交Issue和Pull Request！
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `TOP_K` | 5 | 返回推荐数量 |
+| `HNSW_EF_SEARCH` | 100 | 搜索精度（越大越准但越慢） |
+| `ANN_OVERSAMPLE_FACTOR` | 4 | ANN 超采样倍数 |
+| `SAME_AUTHOR_BOOST` | 0.05 | 同作者相似度加成 |
+| `RERANKER_ENABLED` | False | 启用外部 Reranker |
+| `ENABLE_CACHE` | True | 启用内存 TTL 缓存 |
+| `CACHE_TTL` | 3600s | 缓存时长 |
