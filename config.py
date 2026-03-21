@@ -25,9 +25,32 @@ class RecommendationSettings(BaseSettings):
     # ============================================
     # Model Configuration
     # ============================================
-    MODEL_NAME: str = "Qwen/Qwen3-Embedding-0.6B"
-    MODEL_CACHE_DIR: str = "./models"
-    MAX_TEXT_LENGTH: int = 512
+    MAX_TEXT_LENGTH: int = 4096          # character limit per text before encoding
+    VECTOR_DIM: int = 4096               # must match the embedding model output dim
+    # Included in text_hash so changing the model auto-invalidates all cached vectors
+    MODEL_TAG: str = "qwen3-8b-4096-v2"
+    # Optional instruction prefix (Qwen3-Embedding instruction-tuned feature)
+    EMBEDDING_INSTRUCTION: str = ""
+
+    # ============================================
+    # Embedding API (OpenAI-compatible, e.g. SiliconFlow, OpenRouter)
+    # ============================================
+    EMBEDDING_API_URL: Optional[str] = None   # e.g. https://api.siliconflow.cn/v1/embeddings
+    EMBEDDING_API_KEY: Optional[str] = None
+    EMBEDDING_MODEL: Optional[str] = None     # e.g. Qwen/Qwen3-Embedding-8B
+    # Fallback API — used when primary EMBEDDING_API_URL fails
+    EMBEDDING_API_URL_FALLBACK: Optional[str] = None
+    EMBEDDING_API_KEY_FALLBACK: Optional[str] = None
+    EMBEDDING_MODEL_FALLBACK: Optional[str] = None
+
+    # ============================================
+    # Reranker (Cohere/SiliconFlow-compatible /rerank endpoint)
+    # ============================================
+    RERANKER_ENABLED: bool = False
+    RERANKER_API_URL: Optional[str] = None    # e.g. https://api.siliconflow.cn/v1/rerank
+    RERANKER_API_KEY: Optional[str] = None
+    RERANKER_MODEL: Optional[str] = None      # e.g. BAAI/bge-reranker-v2-m3
+    RERANKER_CANDIDATE_SIZE: int = 50         # fetch this many candidates before reranking
     
     # ============================================
     # Recommendation Configuration
@@ -48,13 +71,27 @@ class RecommendationSettings(BaseSettings):
     # Performance Configuration
     # ============================================
     HNSW_EF_SEARCH: int = 100
+    # Binary-quantization ANN oversample factor: fetch N× candidates then exact-rerank.
+    # Higher = better quality, slower. Recommended range: 4–8.
+    ANN_OVERSAMPLE_FACTOR: int = 4
+    # Similarity bonus for topics by the same creator as the query topic (0.0 = disabled).
+    SAME_AUTHOR_BOOST: float = 0.05
     ENABLE_CACHE: bool = False
-    CACHE_TTL: int = 3600
-    REDIS_URL: Optional[str] = None
+    CACHE_TTL: int = 3600          # seconds; also controls CF max-age
+    CACHE_MAX_SIZE: int = 5000     # max entries in the in-process LRU cache
     
     # Enable background vectorization loop (set to False to save CPU/GPU)
     ENABLE_BACKGROUND_UPDATE: bool = True
     
+    # ============================================
+    # Trending Configuration
+    # ============================================
+    TRENDING_DAYS: int = 7                          # Analyze topics from last N days
+    TRENDING_TOP_K: int = 10                        # Return top K trending clusters
+    TRENDING_SIMILARITY_THRESHOLD: float = 0.65     # Clustering similarity threshold
+    TRENDING_MIN_CLUSTER_SIZE: int = 2              # Minimum topics per cluster
+    TRENDING_UPDATE_INTERVAL: int = 3600            # Recompute interval in seconds
+
     # ============================================
     # Logging Configuration
     # ============================================
@@ -68,11 +105,16 @@ class RecommendationSettings(BaseSettings):
     CF_ZONE_ID: Optional[str] = None
 
     # ============================================
-    # Remote Offloading Configuration
+    # Internal API Security
     # ============================================
-    REMOTE_VECTOR_URL: Optional[str] = None
-    REMOTE_TIMEOUT: float = 10.0
-    DISABLE_LOCAL_MODEL: bool = False
+    # Set this to a random secret. Required to call /internal/vectorize.
+    # If unset, the endpoint is open (backwards-compatible but insecure).
+    INTERNAL_API_TOKEN: Optional[str] = None
+
+    # ============================================
+    # API Timeout
+    # ============================================
+    API_TIMEOUT: float = 120.0
 
     def get_db_url(self) -> str:
         return f"postgresql://{self.DB_USER}:{self.DB_PASSWORD}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"

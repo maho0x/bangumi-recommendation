@@ -55,8 +55,7 @@ def update_vectors(limit: int = None, batch_size: int = None) -> int:
     
     # Initialize vector engine
     engine = VectorEngine(settings)
-    engine.load_model()
-    logger.info("✓ Model loaded")
+    logger.info("✓ VectorEngine initialized")
     
     target_batch_size = batch_size or settings.BATCH_SIZE
     logger.info(f"Using batch size: {target_batch_size}")
