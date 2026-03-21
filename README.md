@@ -1,6 +1,6 @@
 # Bangumi 话题推荐系统
 
-基于向量语义相似度的 Bangumi 话题推荐，使用 PostgreSQL + pgvector 实现 HNSW 近似最近邻搜索。嵌入向量由外部兼容 OpenAI 格式的 API 生成（如 SiliconFlow、OpenRouter），无需本地 GPU。
+基于向量语义相似度的 Bangumi 话题推荐，使用 PostgreSQL + pgvector 实现 HNSW 近似最近邻搜索。嵌入向量由外部兼容 OpenAI 格式的 API 生成。
 
 ## 架构
 
